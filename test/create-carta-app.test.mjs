@@ -22,6 +22,8 @@ test('rejects missing or duplicate arguments', () => {
 test('prints the actual target path and remote-specific next steps', () => {
   const withRemote = successMessage('/Users/gamer/projects/test-carta', 'git@github.com:acme/test-carta.git')
   assert.match(withRemote, /cd '\/Users\/gamer\/projects\/test-carta'/)
+  assert.match(withRemote, /pnpm setup:local/)
+  assert.doesNotMatch(withRemote, /Start PostgreSQL/)
   assert.match(withRemote, /git push -u origin main/)
   assert.doesNotMatch(withRemote, /private-repo-url/)
 
