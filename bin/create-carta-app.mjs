@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 const CARTA_REPOSITORY = 'https://github.com/southneuhof/carta.git'
 const HELP = `Usage: create-carta-app <directory> [--remote <url>]
 
-Create a Carta application with full Carta history and all Carta skills.
+Create a Carta application with full Carta history, local environment setup, and all Carta skills.
 `
 
 export function parseArgs(args) {
@@ -38,7 +38,51 @@ export function parseArgs(args) {
 }
 
 function run(command, args, cwd) {
+  if (process.platform === 'win32' && ['npm', 'pnpm'].includes(command)) {
+    execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', command, ...args], {
+      cwd,
+      stdio: 'inherit',
+    })
+    return
+  }
+
   execFileSync(command, args, { cwd, stdio: 'inherit' })
+}
+
+function commandAvailable(command) {
+  try {
+    execFileSync('where.exe', [command], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function installDependencies(target, runCommand = run) {
+  const args = ['install', '--frozen-lockfile']
+
+  if (process.platform === 'win32' && !commandAvailable('pnpm')) {
+    console.log('\npnpm was not found. Installing it with npm...\n')
+    runCommand('npm', ['install', '--global', 'pnpm'], target)
+    runCommand('pnpm', args, target)
+    return
+  }
+
+  try {
+    runCommand('pnpm', args, target)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+
+    console.log('\npnpm was not found. Installing it with npm...\n')
+    runCommand('npm', ['install', '--global', 'pnpm'], target)
+    runCommand('pnpm', args, target)
+  }
+}
+
+export function bootstrapLocalEnvironment(target, runCommand = run) {
+  runCommand('pnpm', ['setup:local'], target)
+  runCommand('pnpm', ['--filter', '@southneuhof/api', 'db:migrate'], target)
+  runCommand('pnpm', ['--filter', '@southneuhof/api', 'db:seed'], target)
 }
 
 function shellQuote(value) {
@@ -52,13 +96,14 @@ export function successMessage(target, remote) {
     'Next steps:',
     '',
     `  cd ${shellQuote(target)}`,
-    '  pnpm setup:local',
-    '  pnpm --filter @southneuhof/api db:migrate',
-    '  pnpm --filter @southneuhof/api db:seed',
     '  pnpm dev',
     '',
-    'Local setup defaults to embedded PostgreSQL (PGlite) under .local/db/.',
-    'Switch DATABASE_URL to PostgreSQL before deploying to production.',
+    'Open http://localhost:5181 and sign in with admin@example.com / demo-password',
+    '(stored in apps/api/.env).',
+    '',
+    'Local setup uses embedded PostgreSQL (PGlite) under .local/db/ and local file',
+    'storage under .local/storage/. Switch DATABASE_URL and S3_ENDPOINT before',
+    'deploying to production.',
     '',
   ]
 
@@ -76,17 +121,15 @@ export function successMessage(target, remote) {
   return `\n${lines.join('\n')}\n`
 }
 
-export function createApp({ directory, remote, cwd = process.cwd() }) {
+export function createApp({ directory, remote, cwd = process.cwd(), runCommand = run }) {
   const target = resolve(cwd, directory)
   if (existsSync(target)) throw new Error(`Target already exists: ${target}`)
 
-  run('git', ['clone', '--branch', 'main', '--origin', 'carta', CARTA_REPOSITORY, target], cwd)
-  if (remote) run('git', ['remote', 'add', 'origin', remote], target)
+  runCommand('git', ['clone', '--branch', 'main', '--origin', 'carta', CARTA_REPOSITORY, target], cwd)
+  if (remote) runCommand('git', ['remote', 'add', 'origin', remote], target)
 
-  // Skills ship with the template under .agents/skills/ and stay tracked
-  // with the app. No separate install from southneuhof/skills: that repo
-  // is downstream and can lag behind the template.
-  run('pnpm', ['install', '--frozen-lockfile'], target)
+  installDependencies(target, runCommand)
+  bootstrapLocalEnvironment(target, runCommand)
 
   return target
 }
