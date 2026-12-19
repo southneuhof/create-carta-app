@@ -87,12 +87,18 @@ test('extracts archive into a clean single-commit git repository with optional o
   const archive = join(root, 'fixture.tar.gz')
   execFileSync('tar', ['-czf', archive, '-C', root, 'carta-main'])
 
+  const commit = '0123456789abcdef0123456789abcdef01234567'
+  let requestedUrl = ''
   const pnpmCalls = []
   const target = await createApp({
     directory: 'my-app',
     remote: 'git@github.com:acme/my-app.git',
     cwd: root,
-    fetchArchive: async (_url, destination) => copyFileSync(archive, destination),
+    resolveCommit: () => commit,
+    fetchArchive: async (url, destination) => {
+      requestedUrl = url
+      copyFileSync(archive, destination)
+    },
     runCommand: (command, args, cwd) => {
       if (command === 'pnpm') {
         pnpmCalls.push([args, cwd])
@@ -102,6 +108,12 @@ test('extracts archive into a clean single-commit git repository with optional o
     },
   })
 
+  assert.equal(requestedUrl, `https://github.com/southneuhof/carta/archive/${commit}.tar.gz`)
+  assert.deepEqual(JSON.parse(readFileSync(join(target, '.carta.json'), 'utf8')), {
+    repository: 'https://github.com/southneuhof/carta.git',
+    branch: 'main',
+    commit,
+  })
   assert.equal(readFileSync(join(target, 'README.md'), 'utf8'), '# Carta\n')
   assert.equal(execFileSync('git', ['branch', '--show-current'], { cwd: target, encoding: 'utf8' }).trim(), 'main')
   assert.equal(execFileSync('git', ['rev-list', '--count', 'HEAD'], { cwd: target, encoding: 'utf8' }).trim(), '1')

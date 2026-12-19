@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const CARTA_ARCHIVE_URL = 'https://github.com/southneuhof/carta/archive/refs/heads/main.tar.gz'
+const CARTA_REPOSITORY = 'https://github.com/southneuhof/carta.git'
+const CARTA_BRANCH = 'main'
 const HELP = `Usage: create-carta-app <directory> [--remote <url>]
 
 Create a Carta application with local environment setup and all Carta skills.
@@ -67,10 +68,34 @@ function commandAvailable(command) {
   }
 }
 
+export function resolveCartaCommit(repository = CARTA_REPOSITORY, branch = CARTA_BRANCH, cwd = process.cwd()) {
+  const output = execFileSync('git', ['ls-remote', '--heads', repository, `refs/heads/${branch}`], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim()
+  const sha = output.split(/\s+/)[0]
+  if (!sha || !/^[0-9a-f]{40}$/i.test(sha)) throw new Error(`Could not resolve ${branch} commit for ${repository}.`)
+  return sha
+}
+
+export function archiveUrlForCommit(commit, repository = CARTA_REPOSITORY) {
+  const match = repository.match(/github\.com[/:]([^/]+)\/([^/.]+?)(?:\.git)?$/)
+  if (!match) throw new Error(`Unsupported Carta repository URL: ${repository}`)
+  return `https://github.com/${match[1]}/${match[2]}/archive/${commit}.tar.gz`
+}
+
 export async function downloadArchive(url, destination) {
   const response = await fetch(url, { redirect: 'follow' })
   if (!response.ok) throw new Error(`Failed to download Carta template (${response.status} ${response.statusText}).`)
   writeFileSync(destination, Buffer.from(await response.arrayBuffer()))
+}
+
+export function writeCartaMetadata(target, { repository = CARTA_REPOSITORY, branch = CARTA_BRANCH, commit }) {
+  writeFileSync(
+    join(target, '.carta.json'),
+    `${JSON.stringify({ repository, branch, commit }, null, 2)}\n`,
+  )
 }
 
 export function initializeRepository(target, remote, runCommand = run) {
@@ -152,24 +177,32 @@ export function successMessage(target, remote) {
 export async function createApp({
   directory,
   remote,
-  archiveUrl = CARTA_ARCHIVE_URL,
+  repository = CARTA_REPOSITORY,
+  branch = CARTA_BRANCH,
+  commit,
+  archiveUrl,
   cwd = process.cwd(),
+  resolveCommit = resolveCartaCommit,
   fetchArchive = downloadArchive,
   runCommand = run,
 }) {
   const target = resolve(cwd, directory)
   if (existsSync(target)) throw new Error(`Target already exists: ${target}`)
 
+  const resolvedCommit = commit ?? resolveCommit(repository, branch, cwd)
+  const resolvedArchiveUrl = archiveUrl ?? archiveUrlForCommit(resolvedCommit, repository)
+
   const scratch = mkdtempSync(join(tmpdir(), 'create-carta-app-'))
   const archivePath = join(scratch, 'carta.tar.gz')
   try {
-    await fetchArchive(archiveUrl, archivePath)
+    await fetchArchive(resolvedArchiveUrl, archivePath)
     mkdirSync(target, { recursive: true })
     runCommand('tar', ['-xzf', archivePath, '--strip-components=1', '-C', target], cwd)
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
 
+  writeCartaMetadata(target, { repository, branch, commit: resolvedCommit })
   initializeRepository(target, remote, runCommand)
   installDependencies(target, runCommand)
   bootstrapLocalEnvironment(target, runCommand)
