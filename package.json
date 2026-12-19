@@ -1,6 +1,6 @@
 {
   "name": "create-carta-app",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Create a Carta application from the upstream template.",
   "private": false,
   "type": "module",
