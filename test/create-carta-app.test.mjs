@@ -1,6 +1,16 @@
 import { strict as assert } from 'node:assert'
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import { bootstrapLocalEnvironment, installDependencies, parseArgs, successMessage } from '../bin/create-carta-app.mjs'
+import {
+  bootstrapLocalEnvironment,
+  createApp,
+  installDependencies,
+  parseArgs,
+  successMessage,
+} from '../bin/create-carta-app.mjs'
 
 test('parses an application directory and optional remote', () => {
   assert.deepEqual(parseArgs(['my-app', '--remote', 'git@github.com:acme/my-app.git']), {
@@ -63,4 +73,47 @@ test('prints ready-to-run pnpm dev and remote-specific next steps', () => {
 
   const withoutRemote = successMessage('/Users/gamer/projects/test-carta')
   assert.match(withoutRemote, /git remote add origin <private-repo-url>/)
+})
+
+test('extracts archive into a clean single-commit git repository with optional origin remote', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'create-carta-app-test-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  const source = join(root, 'carta-main')
+  mkdirSync(join(source, 'apps/api'), { recursive: true })
+  writeFileSync(join(source, 'README.md'), '# Carta\n')
+  writeFileSync(join(source, 'apps/api/index.ts'), 'export const ok = true\n')
+
+  const archive = join(root, 'fixture.tar.gz')
+  execFileSync('tar', ['-czf', archive, '-C', root, 'carta-main'])
+
+  const pnpmCalls = []
+  const target = await createApp({
+    directory: 'my-app',
+    remote: 'git@github.com:acme/my-app.git',
+    cwd: root,
+    fetchArchive: async (_url, destination) => copyFileSync(archive, destination),
+    runCommand: (command, args, cwd) => {
+      if (command === 'pnpm') {
+        pnpmCalls.push([args, cwd])
+        return
+      }
+      execFileSync(command, args, { cwd, stdio: 'pipe' })
+    },
+  })
+
+  assert.equal(readFileSync(join(target, 'README.md'), 'utf8'), '# Carta\n')
+  assert.equal(execFileSync('git', ['branch', '--show-current'], { cwd: target, encoding: 'utf8' }).trim(), 'main')
+  assert.equal(execFileSync('git', ['rev-list', '--count', 'HEAD'], { cwd: target, encoding: 'utf8' }).trim(), '1')
+  assert.equal(execFileSync('git', ['status', '--short'], { cwd: target, encoding: 'utf8' }).trim(), '')
+  assert.equal(
+    execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: target, encoding: 'utf8' }).trim(),
+    'git@github.com:acme/my-app.git',
+  )
+  assert.deepEqual(pnpmCalls, [
+    [['install', '--frozen-lockfile'], target],
+    [['setup:local'], target],
+    [['--filter', '@southneuhof/api', 'db:migrate'], target],
+    [['--filter', '@southneuhof/api', 'db:seed'], target],
+  ])
 })

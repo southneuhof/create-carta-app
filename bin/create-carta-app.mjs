@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const CARTA_REPOSITORY = 'https://github.com/southneuhof/carta.git'
+const CARTA_ARCHIVE_URL = 'https://github.com/southneuhof/carta/archive/refs/heads/main.tar.gz'
 const HELP = `Usage: create-carta-app <directory> [--remote <url>]
 
-Create a Carta application with full Carta history, local environment setup, and all Carta skills.
+Create a Carta application with local environment setup and all Carta skills.
 `
 
 export function parseArgs(args) {
@@ -49,6 +50,14 @@ function run(command, args, cwd) {
   execFileSync(command, args, { cwd, stdio: 'inherit' })
 }
 
+function readGitConfig(key, cwd) {
+  try {
+    return execFileSync('git', ['config', key], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  } catch {
+    return ''
+  }
+}
+
 function commandAvailable(command) {
   try {
     execFileSync('where.exe', [command], { stdio: 'ignore' })
@@ -56,6 +65,25 @@ function commandAvailable(command) {
   } catch {
     return false
   }
+}
+
+export async function downloadArchive(url, destination) {
+  const response = await fetch(url, { redirect: 'follow' })
+  if (!response.ok) throw new Error(`Failed to download Carta template (${response.status} ${response.statusText}).`)
+  writeFileSync(destination, Buffer.from(await response.arrayBuffer()))
+}
+
+export function initializeRepository(target, remote, runCommand = run) {
+  runCommand('git', ['init', '-b', 'main'], target)
+  runCommand('git', ['add', '-A'], target)
+
+  const commitArgs = []
+  if (!readGitConfig('user.name', target)) commitArgs.push('-c', 'user.name=Carta')
+  if (!readGitConfig('user.email', target)) commitArgs.push('-c', 'user.email=carta@local')
+  commitArgs.push('commit', '-m', 'Initial commit from Carta')
+
+  runCommand('git', commitArgs, target)
+  if (remote) runCommand('git', ['remote', 'add', 'origin', remote], target)
 }
 
 export function installDependencies(target, runCommand = run) {
@@ -121,20 +149,35 @@ export function successMessage(target, remote) {
   return `\n${lines.join('\n')}\n`
 }
 
-export function createApp({ directory, remote, cwd = process.cwd(), runCommand = run }) {
+export async function createApp({
+  directory,
+  remote,
+  archiveUrl = CARTA_ARCHIVE_URL,
+  cwd = process.cwd(),
+  fetchArchive = downloadArchive,
+  runCommand = run,
+}) {
   const target = resolve(cwd, directory)
   if (existsSync(target)) throw new Error(`Target already exists: ${target}`)
 
-  runCommand('git', ['clone', '--branch', 'main', '--origin', 'carta', CARTA_REPOSITORY, target], cwd)
-  if (remote) runCommand('git', ['remote', 'add', 'origin', remote], target)
+  const scratch = mkdtempSync(join(tmpdir(), 'create-carta-app-'))
+  const archivePath = join(scratch, 'carta.tar.gz')
+  try {
+    await fetchArchive(archiveUrl, archivePath)
+    mkdirSync(target, { recursive: true })
+    runCommand('tar', ['-xzf', archivePath, '--strip-components=1', '-C', target], cwd)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
 
+  initializeRepository(target, remote, runCommand)
   installDependencies(target, runCommand)
   bootstrapLocalEnvironment(target, runCommand)
 
   return target
 }
 
-export function main(args = process.argv.slice(2)) {
+export async function main(args = process.argv.slice(2)) {
   let target
   try {
     const options = parseArgs(args)
@@ -144,7 +187,7 @@ export function main(args = process.argv.slice(2)) {
     }
 
     target = resolve(process.cwd(), options.directory)
-    createApp(options)
+    await createApp(options)
     console.log(successMessage(target, options.remote))
     return 0
   } catch (error) {
@@ -155,5 +198,5 @@ export function main(args = process.argv.slice(2)) {
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  process.exitCode = main()
+  process.exitCode = await main()
 }
